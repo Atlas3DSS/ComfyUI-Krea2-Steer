@@ -1,9 +1,42 @@
 # ComfyUI-Krea2-Steer
 
+## What We Cannot Say
+
+- `certifies_zero_unknowns: false`
+- **Sample and checkpoint boundaries:** Reported measurements cover only stock Krea 2 Turbo BF16 (`krea2_turbo_bf16.safetensors`, `qwen3vl_4b_bf16.safetensors`, `qwen_image_vae.safetensors`), 8 steps, `euler`/`simple`, four test prompts, and one seed (`101`), with numerical contrast reported only for two close-up portrait prompts (`woman`, `man`). Behavior across other seeds, prompt distributions, aspect ratios, step counts, schedulers, quantized weights, or Krea 2 finetunes is unverified.
+- **Uncommitted raw artifacts and absent CI:** Raw `detail.json` outputs, per-arm PNG renders, text-part sweep sheets, pre-`txtfusion` ablation code/renders, and automated CI test logs are not committed to this repository; only the four composite JPEGs in `docs/` and 8 toy-model unit tests in `tests/test_steer.py` are present.
+- **Untested node and tooling paths:** `Krea2SteerFitPictures` is implemented in `nodes.py` but unevaluated. Neither `nodes.py` nor `tools/lab.py` has unit test coverage; multi-node `Krea2SteerApply` chaining (which registers image hooks under the constant `WRAPPER_KEY = "krea2_steer"` in `nodes.py`) and standard ComfyUI LoRA-loader parity for `Krea2SteerExportLoRA` are not verified by repository tests.
+- **Shipped files are image-only and attribute-entangled:** Both `directions/krea2-turbo-detail.safetensors` and `directions/krea2-turbo-blur.safetensors` contain only `image` (`[8, 28, 6144]`, F32) and `sigmas` (`[8]`, F32) tensors and no `text` tensor (passing `text_strength != 0` or calling `Krea2SteerExportLoRA` on either raises `ValueError`). The `detail` direction is not pure: it also darkens, adds contrast harshness, and shifts perceived age. The center-crop Laplacian metric in `tools/lab.py` rises with pixel noise as well as genuine texture.
+- **Architecture lock-in and example-file conventions:** `nodes.py` requires `txtfusion` and `txtmlp` attributes and hardcodes block indices `0..27`; no non-Krea-2 model has been tested. `examples/plan-detail.json` and `examples/plan-detail-hires.json` define `"smooth"` with inverted sign relative to shipped `krea2-turbo-detail.safetensors`, and `examples/workflow-api.json` fits a new `blur` direction from 8 scenes rather than loading a shipped `.safetensors` via `Krea2SteerLoad`.
+
+## What We Can Falsify
+
+| # | Falsifiable claim | Binary kill condition | Status |
+| --- | --- | --- | --- |
+| F1 | Both shipped files (`directions/krea2-turbo-detail.safetensors`, `directions/krea2-turbo-blur.safetensors`) store `image` (`F32`, `[8, 28, 6144]`), `sigmas` (`F32`, `[8]`), metadata `format: "krea2-steer-1"`, and no `text` tensor. | Parsing either safetensors header yields mismatched tensor names, dtypes, shapes, or metadata format, or fails `steer.from_tensors(...)`. | *not yet falsified* (headers inspected at commit `d40198a4`) |
+| F2 | `steer.py` (importing only stdlib `json` and `torch`) implements cumulative per-block delta injection, linear sigma interpolation, text/reference token exclusion, and safetensors round-trip/merge as specified by the 8 tests in `tests/test_steer.py`. | Running `python -m pytest` with `torch` installed fails any of the 8 tests in `tests/test_steer.py`, or `steer.py` imports a third-party package other than `torch`. | *untested* in repository CI (no workflow or committed test log; reproducible locally on CPU) |
+| F3 | On stock Krea 2 Turbo BF16, 8 steps, `euler`/`simple`, seed `101`, `krea2-turbo-detail` monotonically increases center-crop Laplacian std across `-0.5, 0, +0.25, +0.5, +1` at `832x1216` (`woman`: `4.4 -> 11.3`; `man`: `5.0 -> 15.5`) and `0, +0.25, +0.35` at `1664x2432` (`woman`: `5.8 -> 6.9`; `man`: `5.7 -> 8.7`). | Re-running `tools/lab.py` under identical checkpoint, prompts, seed `101`, and settings produces non-monotonic Laplacian std, contradicts the table beyond floating-point/backend variance, or shows noise without texture gain at `+0.15..+0.35`. | *not yet falsified* (author-reported single-seed results; raw `detail.json` not committed) |
+| F4 | The `krea2-turbo-detail` direction increases fine detail without darkening, harsher contrast, or perceived aging side effects. | Fixed-seed comparison crops (`docs/detail-crops.jpg`, `docs/detail-whole.jpg`) exhibit darkening, harsher contrast, or older-reading faces alongside added texture. | *falsified* (side effects observed and documented under [Limits](#limits-and-open-questions)) |
+| F5 | Directions fitted on stock Krea 2 Turbo BF16 (`768x1024`, 8 steps, `euler`/`simple`) transfer cleanly across unseen prompts, multiple seeds, Krea 2 finetunes/quants, alternative step counts/schedulers, or other DiT models. | Any multi-seed sweep, finetuned checkpoint, alternate scheduler/step count, or ported DiT fails to steer in the intended direction without subject or tone collapse at strength `0.15..0.5`. | *untested* |
+| F6 | `Krea2SteerFitPictures` extracts coherent directions from two image batches; chaining multiple `Krea2SteerApply` nodes composes distinct image wrappers without collision; `Krea2SteerExportLoRA` matches `Krea2SteerApply(text_strength=...)` via a standard LoRA loader; raw pre-`txtfusion` injection fails up to `2x` and breaks subjects by `8x`. | Image-batch fitting yields incoherent shifts; chaining two `Krea2SteerApply` nodes drops one wrapper; exported LoRA diverges from `text_strength` on identical seeds; or a controlled pre-`txtfusion` ablation steers cleanly without subject loss. | *untested* (no committed tests, logs, or ablation code for these paths) |
+
+## What We Cannot Falsify
+
+The following commitments are human design, aesthetic, scope, and licensing choices; they carry zero weight inside any formal or empirical verdict above:
+
+- **Aesthetic judgment and strength preferences:** Whether visible pores, grain, darker contrast, bokeh, or smoother skin are preferable, and where subjective "useful" vs "too far" thresholds sit.
+- **Project scope and dependency boundary:** Targeting ComfyUI inference-time steering for Krea 2 without training or extra node-runtime dependencies (`dependencies = []` in `pyproject.toml`; `tools/lab.py` optionally uses `numpy`/`Pillow` and tests use `pytest`).
+- **Default scene list and format conventions:** Using the 24 English scenes in `steer.DEFAULT_SCENES`, global spatial token averaging, and the `krea2-steer-1` safetensors layout (`text`, `image`, `sigmas`, JSON `krea2_steer` metadata).
+- **Licensing and attribution choices:** Releasing code under the MIT License (`LICENSE`), crediting the SDXS-512 CLIP-bias community recipe, and linking the NULSPEC open-questions footer.
+
+---
+
+## Overview
+
 **Steer Krea 2 at inference time. No training, no LoRA, one small file per direction.**
 
-A direction is a slider. Push it one way and every picture leans toward a look; push it the other way and it leans
-away. Negative strength works like a negative prompt, which Krea 2 Turbo does not otherwise have at CFG 1.
+A direction is a slider. Push it one way and rendered pictures shift toward a look; push it the other way and they
+shift away. Negative strength works like a negative prompt, which Krea 2 Turbo does not otherwise have at CFG 1.
 
 ![Full-size crops: base against the detail direction](docs/detail-crops.jpg)
 
@@ -29,7 +62,7 @@ cd ComfyUI/custom_nodes
 git clone https://github.com/Atlas3DSS/ComfyUI-Krea2-Steer
 ```
 
-No extra Python packages. Restart ComfyUI. The nodes are under **Krea2/steer**.
+No extra Python packages for the ComfyUI nodes (`tools/lab.py` additionally imports `numpy` and `Pillow`; unit tests use `pytest`). Restart ComfyUI. The nodes are under **Krea2/steer**.
 
 **2. Add two nodes to your usual Krea 2 Turbo workflow**
 
@@ -40,7 +73,7 @@ flowchart LR
     A --> G[your sampler / guider]
 ```
 
-- **Krea2 Steer Load**: pick `krea2-turbo-detail.safetensors` (it ships with this pack).
+- **Krea2 Steer Load**: pick `krea2-turbo-detail.safetensors` (it ships with this pack; image part only).
 - **Krea2 Steer Apply**: put it between your model loader (after any LoRAs) and the sampler.
 
 **3. Set the strength**
@@ -59,7 +92,7 @@ On **Krea2 Steer Apply** set `image_strength` to **0.25** and leave everything e
 ![One direction, one slider](docs/strength-sweep.jpg)
 
 That is all you need to use a ready-made direction. `examples/workflow-api.json` is a complete graph in ComfyUI's API
-format (drag it into ComfyUI or post it to `/prompt`).
+format (fitting and applying a `blur` direction from 8 scenes; drag it into ComfyUI or post it to `/prompt`).
 
 ---
 
@@ -99,9 +132,10 @@ Positive strength moves toward `toward`, negative toward `away`.
 ## How it works
 
 A steering direction is a **mean difference**. Run the model on the same everyday scenes under two conditions, average
-what the model holds internally in each, subtract. Add that one constant vector back in while rendering and every
-picture leans the same way. The idea comes from a community recipe for SDXS-512 that edits 768 numbers (the final bias
-of CLIP). Krea 2 is built differently, so the same logic goes in at different places:
+what the model holds internally in each, subtract. Add that measured shift back in while rendering (one bias vector for
+text, or per-block, per-noise-level vectors for the image stream) to steer generations along the same contrast. The idea
+comes from a community recipe for SDXS-512 that edits 768 numbers (the final bias of CLIP). Krea 2 is built differently,
+so the same logic goes in at different places:
 
 ```
 prompt -> Qwen3-VL (12 hidden layers) -> txtfusion -> txtmlp -> text tokens (6144 wide)
@@ -126,7 +160,7 @@ prompt -> Qwen3-VL (12 hidden layers) -> txtfusion -> txtmlp -> text tokens (614
 | Node | Does |
 | --- | --- |
 | **Krea2 Steer Load** | Loads a saved direction (your own in `models/krea2_steer/`, or the ones shipped in `directions/`). |
-| **Krea2 Steer Apply** | Patches the model. `text_strength`, `image_strength`, a block range and a noise window for the image part. Chain several for several directions. |
+| **Krea2 Steer Apply** | Patches the model. `text_strength`, `image_strength`, a block range and a noise window for the image part. Chain several for several directions (multi-direction chaining is untested in the repository test suite). |
 | **Krea2 Steer Fit (image, from two wordings)** | Renders each scene both ways with the same noise and averages how the image tokens differ. Minutes. |
 | **Krea2 Steer Fit (text, from two wordings)** | Averages how the text tokens differ between the two wordings. Seconds. |
 | **Krea2 Steer Fit (image, from two picture sets)** | The same without words: two batches of pictures, for example real photographs against the model's own renders. Written, not yet evaluated. |
@@ -169,9 +203,9 @@ The number rises with noise as well as with real texture, so always look at the 
   cannot say "only the face".
 - **Fit and render alike.** The image part is stored per noise level. Use the step count and scheduler you fitted with.
 - **Small sample.** Four prompts and one seed per test.
-- **Other models.** The image part only needs transformer blocks that pass a token stream along, which every DiT has,
-  image or video. The text part needs that model's own last text layer. Neither has been tried outside Krea 2.
-  `AGENTS.md` lists the three places to change.
+- **Other models.** The image part only needs transformer blocks that pass a token stream along, as in standard DiT
+  image or video architectures. The text part needs that model's own last text layer. Neither has been tried outside
+  Krea 2. `AGENTS.md` lists the three places to change.
 
 ## Test a direction properly
 
@@ -191,7 +225,7 @@ Agents: read [AGENTS.md](AGENTS.md) for the exact node inputs and the file forma
 | --- | --- |
 | `steer.py` | all the maths and model hooks (imports only torch) |
 | `nodes.py` | the ComfyUI nodes |
-| `directions/` | ready-made directions for stock Krea 2 Turbo: `detail` (positive = more fine detail, negative = smoother), `blur` (positive = softer background, negative = sharper) |
+| `directions/` | ready-made directions for stock Krea 2 Turbo (image part only): `detail` (positive = more fine detail, negative = smoother), `blur` (positive = softer background, negative = sharper) |
 | `tools/lab.py`, `examples/` | fixed-seed comparison sheets, test plans, one API workflow |
 | `tests/` | unit tests |
 
